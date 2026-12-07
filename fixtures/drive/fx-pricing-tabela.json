@@ -1,0 +1,31 @@
+{
+  "kind": "sheet",
+  "title": "Tabela de Preços 2026",
+  "owner_email": "diego.alves@acme.com",
+  "modified_at": "2026-11-28T14:10:00+00:00",
+  "drive_id": "sd-pricing",
+  "parents": ["sd-pricing"],
+  "principals": ["domain:acme.com"],
+  "content": {
+    "sheets": [
+      {
+        "name": "Preços",
+        "columns": ["produto", "linha", "regiao", "preco_lista", "custo_unitario", "margem_pct"],
+        "rows": [
+          ["Notebook X1", "Premium", "Sudeste", 8990, 5800, 35.5],
+          ["Notebook X1", "Premium", "Nordeste", 9290, 5800, 37.6],
+          ["Monitor 4K Pro", "Premium", "Sudeste", 3490, 2150, 38.4],
+          ["Headset ANC", "Premium", "Sul", 1290, 690, 46.5],
+          ["Notebook E3", "Essencial", "Sudeste", 3990, 3120, 21.8],
+          ["Notebook E3", "Essencial", "Norte", 4190, 3120, 25.5],
+          ["Mouse Básico", "Essencial", "Sudeste", 89, 52, 41.6],
+          ["Teclado Básico", "Essencial", "Sul", 129, 81, 37.2],
+          ["Workstation W9", "Pro", "Sudeste", 18900, 13700, 27.5],
+          ["Dock USB-C Pro", "Pro", "Sudeste", 1590, 1010, 36.5],
+          ["Dock USB-C Pro", "Pro", "Centro-Oeste", 1690, 1010, 40.2],
+          ["Monitor 27 Pro", "Pro", "Nordeste", 2490, 1780, 28.5]
+        ]
+      }
+    ]
+  }
+}

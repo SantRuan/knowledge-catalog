@@ -1,0 +1,14 @@
+{
+  "kind": "doc",
+  "title": "Notas sobre frete e transportadoras",
+  "owner_email": "ex.funcionario@acme.com",
+  "modified_at": "2025-03-01T10:00:00+00:00",
+  "parents": ["root-ex"],
+  "principals": ["domain:acme.com"],
+  "content": {
+    "sections": [
+      {"heading": "Transportadoras", "text": "Comparativo de transportadora, frete e prazo de entrega por região. RápidoLog tem melhor OTIF no Sudeste."},
+      {"heading": "Frete", "text": "Custo de frete no Norte é o maior da malha; avaliar consolidação de carga e SLA de entrega."}
+    ]
+  }
+}

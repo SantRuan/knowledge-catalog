@@ -1,0 +1,22 @@
+[
+  {
+    "team_slug": "pricing",
+    "description": "Precificação de produtos: tabela de preços, margem, custo unitário, descontos e política comercial de preços.",
+    "keywords": ["preço", "margem", "desconto", "custo", "tabela de preços", "markup"],
+    "glossary": {
+      "Margem %": "(preço de lista - custo unitário) / preço de lista",
+      "Alçada de desconto": "Nível de aprovação exigido conforme o percentual de desconto"
+    }
+  },
+  {
+    "team_slug": "logistica",
+    "description": "Logística e distribuição: transportadoras, frete, prazos de entrega, SLA, OTIF e ruptura de estoque.",
+    "keywords": ["frete", "entrega", "transportadora", "SLA", "OTIF", "estoque"],
+    "glossary": {"OTIF": "On Time In Full — % de pedidos entregues no prazo e completos"}
+  },
+  {
+    "team_slug": "vendas",
+    "description": "Vendas: pipeline comercial, playbook, objeções de clientes, metas e negociação.",
+    "keywords": ["pipeline", "cliente", "negociação", "meta", "objeção"]
+  }
+]

@@ -1,0 +1,25 @@
+{
+  "kind": "sheet",
+  "title": "SLA de entregas por região",
+  "owner_email": "fabio.nunes@acme.com",
+  "modified_at": "2026-11-20T10:00:00+00:00",
+  "drive_id": "sd-logistica",
+  "parents": ["sd-logistica"],
+  "principals": ["domain:acme.com"],
+  "content": {
+    "sheets": [
+      {
+        "name": "SLA",
+        "columns": ["regiao", "transportadora", "prazo_medio_dias", "otif_pct", "custo_frete_medio"],
+        "rows": [
+          ["Sudeste", "RápidoLog", 2.1, 96.2, 38.5],
+          ["Sudeste", "TransBrasil", 2.6, 93.8, 31.0],
+          ["Sul", "RápidoLog", 3.0, 94.1, 44.2],
+          ["Nordeste", "NordesteCargas", 5.4, 88.7, 61.9],
+          ["Norte", "AmazonFrete", 7.8, 81.5, 79.3],
+          ["Centro-Oeste", "TransBrasil", 4.2, 90.4, 52.7]
+        ]
+      }
+    ]
+  }
+}

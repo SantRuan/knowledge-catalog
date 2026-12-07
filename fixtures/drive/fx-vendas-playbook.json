@@ -1,0 +1,14 @@
+{
+  "kind": "doc",
+  "title": "Playbook comercial — objeções de clientes",
+  "owner_email": "bruno.costa@acme.com",
+  "modified_at": "2026-11-10T16:00:00+00:00",
+  "parents": ["root-bruno"],
+  "principals": ["domain:acme.com"],
+  "content": {
+    "sections": [
+      {"heading": "Objeção: concorrente mais barato", "text": "Reforçar custo total de propriedade e garantia estendida. Desconto só conforme alçada de aprovação."},
+      {"heading": "Objeção: prazo de entrega", "text": "Consultar o SLA vigente com Logística antes de prometer prazo ao cliente."}
+    ]
+  }
+}

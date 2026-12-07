@@ -1,0 +1,18 @@
+{
+  "kind": "slides",
+  "title": "QBR Pricing Q3 2026",
+  "owner_email": "carla.souza@acme.com",
+  "modified_at": "2026-10-05T18:00:00+00:00",
+  "drive_id": "sd-pricing",
+  "parents": ["sd-pricing"],
+  "principals": ["domain:acme.com"],
+  "content": {
+    "slides": [
+      {"title": "QBR Pricing — Q3 2026", "body": "Resultados de precificação e margem do trimestre", "notes": ""},
+      {"title": "Margem por linha", "body": "Linha Premium manteve margem acima de 38%. Linha Essencial pressionada por custo de componentes, margem média 31%.", "notes": "Fonte: https://docs.google.com/spreadsheets/d/fx-pricing-tabela"},
+      {"title": "Reajuste de preços", "body": "Reajuste médio de 4,2% aplicado em agosto na linha Pro. Elasticidade observada baixa.", "notes": ""},
+      {"title": "Descontos concedidos", "body": "Descontos acima de 15% caíram 22% após nova alçada de aprovação.", "notes": "Processo: https://docs.google.com/document/d/fx-pricing-processo"},
+      {"title": "Próximos passos", "body": "Revisar preços regionais do Nordeste e testar preço dinâmico em acessórios.", "notes": ""}
+    ]
+  }
+}

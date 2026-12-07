@@ -1,0 +1,4 @@
+[
+  {"team": "pricing", "kind": "shared_drive", "ref": "sd-pricing"},
+  {"team": "logistica", "kind": "shared_drive", "ref": "sd-logistica"}
+]

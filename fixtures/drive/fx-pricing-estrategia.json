@@ -1,0 +1,15 @@
+{
+  "kind": "doc",
+  "title": "Estratégia de preços 2027 (confidencial)",
+  "owner_email": "carla.souza@acme.com",
+  "modified_at": "2026-11-30T09:00:00+00:00",
+  "drive_id": "sd-pricing",
+  "parents": ["sd-pricing"],
+  "principals": ["group:pricing-leads@acme.com", "user:ana.lima@acme.com"],
+  "content": {
+    "sections": [
+      {"heading": "Reajuste planejado", "text": "Reajuste de preço de 6% na linha Premium em março de 2027, condicionado à margem do concorrente."},
+      {"heading": "Preço dinâmico", "text": "Piloto de preço dinâmico em acessórios no e-commerce a partir do 2º trimestre de 2027."}
+    ]
+  }
+}

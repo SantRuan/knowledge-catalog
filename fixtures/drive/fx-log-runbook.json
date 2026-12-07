@@ -1,0 +1,15 @@
+{
+  "kind": "doc",
+  "title": "Runbook de ruptura de estoque",
+  "owner_email": "fabio.nunes@acme.com",
+  "modified_at": "2026-08-02T08:00:00+00:00",
+  "drive_id": "sd-logistica",
+  "parents": ["sd-logistica"],
+  "principals": ["domain:acme.com"],
+  "content": {
+    "sections": [
+      {"heading": "Detecção", "text": "Ruptura é sinalizada quando a cobertura de estoque do centro de distribuição fica abaixo de 3 dias."},
+      {"heading": "Ação", "text": "Acionar transportadora alternativa, priorizar pedidos de clientes estratégicos e avisar Vendas no #time-vendas."}
+    ]
+  }
+}

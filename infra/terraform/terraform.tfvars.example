@@ -1,0 +1,6 @@
+project_id               = "minha-empresa-kc"
+region                   = "us-central1"
+image                    = "us-central1-docker.pkg.dev/minha-empresa-kc/kc/kc:0.1.0"
+workspace_admin_subject  = "admin-leitura@minhaempresa.com"
+workspace_reader_subject = "catalog-reader@minhaempresa.com"
+slack_review_channel     = "C0123456789"

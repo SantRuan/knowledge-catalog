@@ -1,0 +1,16 @@
+{
+  "kind": "doc",
+  "title": "Processo de aprovação de descontos",
+  "owner_email": "carla.souza@acme.com",
+  "modified_at": "2026-09-12T12:00:00+00:00",
+  "drive_id": "sd-pricing",
+  "parents": ["sd-pricing"],
+  "principals": ["domain:acme.com"],
+  "content": {
+    "sections": [
+      {"heading": "Objetivo", "text": "Padronizar a concessão de descontos sobre o preço de lista e proteger a margem."},
+      {"heading": "Alçadas", "text": "Até 5%: executivo de vendas. De 5% a 15%: gerente de pricing. Acima de 15%: diretoria comercial com análise de margem."},
+      {"heading": "SLA de aprovação", "text": "Pedidos de desconto são respondidos em até 1 dia útil pelo time de Pricing via canal #time-pricing."}
+    ]
+  }
+}

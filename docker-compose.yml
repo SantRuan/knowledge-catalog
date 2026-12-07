@@ -1,0 +1,53 @@
+x-app-env: &app-env
+  KC_DATABASE_URL: postgresql+psycopg://kc:kc@db:5432/kc
+  KC_GCP_PROJECT: kc-local
+  PUBSUB_EMULATOR_HOST: pubsub:8085
+  KC_SOURCE_MODE: fixtures
+  KC_FIXTURES_DIR: /app/fixtures
+  KC_AI_PROVIDER: mock
+  KC_SLACK_BOT_TOKEN: ${KC_SLACK_BOT_TOKEN:-}
+  KC_SLACK_SIGNING_SECRET: ${KC_SLACK_SIGNING_SECRET:-}
+  KC_SLACK_REVIEW_CHANNEL: ${KC_SLACK_REVIEW_CHANNEL:-}
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: kc
+      POSTGRES_PASSWORD: kc
+      POSTGRES_DB: kc
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kc"]
+      interval: 2s
+      retries: 30
+
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: gcloud beta emulators pubsub start --host-port=0.0.0.0:8085 --project=kc-local
+    ports: ["8085:8085"]
+
+  migrate:
+    build: .
+    environment: *app-env
+    command: alembic upgrade head
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    build: .
+    environment: *app-env
+    ports: ["8080:8080"]
+    volumes: ["./fixtures:/app/fixtures"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      pubsub: { condition: service_started }
+
+  indexer:
+    build: .
+    environment: *app-env
+    command: python -m kc.workers.ingest_worker
+    volumes: ["./fixtures:/app/fixtures"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      pubsub: { condition: service_started }

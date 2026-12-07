@@ -1,0 +1,17 @@
+{
+  "org_units": [
+    {"org_unit_path": "/Comercial", "name": "Comercial"},
+    {"org_unit_path": "/Comercial/Pricing", "name": "Pricing", "slack_channel": "#time-pricing"},
+    {"org_unit_path": "/Comercial/Vendas", "name": "Vendas", "slack_channel": "#time-vendas"},
+    {"org_unit_path": "/Operacoes", "name": "Operações"},
+    {"org_unit_path": "/Operacoes/Logistica", "name": "Logística", "slack_channel": "#time-logistica"}
+  ],
+  "people": [
+    {"email": "ana.lima@acme.com", "name": "Ana Lima", "org_unit_path": "/Comercial", "title": "Diretora Comercial", "groups": ["comercial@acme.com"]},
+    {"email": "carla.souza@acme.com", "name": "Carla Souza", "org_unit_path": "/Comercial/Pricing", "title": "Gerente de Pricing", "manager_email": "ana.lima@acme.com", "groups": ["pricing@acme.com", "pricing-leads@acme.com", "comercial@acme.com"]},
+    {"email": "diego.alves@acme.com", "name": "Diego Alves", "org_unit_path": "/Comercial/Pricing", "title": "Analista de Pricing", "manager_email": "carla.souza@acme.com", "groups": ["pricing@acme.com", "comercial@acme.com"]},
+    {"email": "bruno.costa@acme.com", "name": "Bruno Costa", "org_unit_path": "/Comercial/Vendas", "title": "Executivo de Vendas", "manager_email": "ana.lima@acme.com", "groups": ["vendas@acme.com", "comercial@acme.com"]},
+    {"email": "elisa.rocha@acme.com", "name": "Elisa Rocha", "org_unit_path": "/Operacoes", "title": "Diretora de Operações", "groups": ["operacoes@acme.com"]},
+    {"email": "fabio.nunes@acme.com", "name": "Fábio Nunes", "org_unit_path": "/Operacoes/Logistica", "title": "Analista de Logística", "manager_email": "elisa.rocha@acme.com", "groups": ["logistica@acme.com", "operacoes@acme.com"]}
+  ]
+}
