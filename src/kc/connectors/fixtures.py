@@ -43,6 +43,11 @@ class FixtureConnector:
             deleted=d.get("deleted", False),
         )
 
+    def aspects(self, doc: RawDocument) -> dict[str, dict]:
+        from kc.aspects import workspace_aspects  # mesmo contrato do conector real
+
+        return workspace_aspects(doc)
+
     def list_files(self, drive_id: str) -> list[str]:
         out = []
         for fid, path in self._files().items():

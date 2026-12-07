@@ -2,16 +2,18 @@
 
 import math
 
-from kc.agents.domain_agent import AgentAnswer, Citation
-from kc.agents.tools import sheet_query, tsquery_for
+import pytest
+
+from kc.agents.tools import AspectFilter, FilterError, compile_filters, sheet_query, tsquery_for
+from kc.aspects import REGISTRY, workspace_aspects
+from kc.aspects.catalog import freshness
 from kc.ai.providers import MockEmbeddings, MockLLM
 from kc.connectors.base import RawDocument, TeamRecord
 from kc.connectors.drive import principal_from_permission
 from kc.pipeline.chunk import chunk_blocks
 from kc.pipeline.classify import semantic_confidence
 from kc.pipeline.extract import Block, content_hash, extract
-from kc.slack.blocks import answer_blocks, review_blocks
-from kc.slack.bot import parse_command
+from kc.slack.blocks import review_blocks
 
 SHEET = {
     "sheets": [
@@ -58,13 +60,53 @@ def test_sheet_query_max_and_count():
     assert sheet_query(SHEET, "quem é o dono da tabela?") is None
 
 
-def test_extract_sheet_has_schema_and_rows():
-    doc = RawDocument("x", "fixtures", "sheet", "Tabela", content=SHEET)
-    ex = extract(doc)
-    assert "Colunas: produto, linha" in ex.blocks[0].text
-    assert "margem_pct: mín 20" in ex.blocks[0].text
-    assert ex.structured == SHEET
-    assert any("linha=Premium" in b.text for b in ex.blocks[1:])
+def test_extract_sheet_only_content_rows():
+    ex = extract(RawDocument("x", "fixtures", "sheet", "Tabela", content=SHEET))
+    assert all(b.meta["part"] == "content" for b in ex.blocks)
+    assert any("linha=Premium" in b.text for b in ex.blocks)
+    assert "Tabela" in ex.description
+
+
+def test_connector_aspects_per_kind_are_valid():
+    sheet = workspace_aspects(RawDocument("x", "drive", "sheet", "Tabela", owner_email="a@acme.com", principals=["domain:acme.com"], content=SHEET))
+    assert set(sheet) == {"drive.file", "drive.sharing", "sheets.schema", "sheets.data"}
+    cols = {c["name"]: c for c in sheet["sheets.schema"]["sheets"][0]["columns"]}
+    assert cols["margem_pct"]["type"] == "number" and cols["margem_pct"]["min"] == 20.0
+    assert cols["linha"]["distinct_values"] == ["Essencial", "Premium"]
+    assert sheet["drive.sharing"]["visibility"] == "domain"
+    deck = workspace_aspects(RawDocument("d", "drive", "slides", "QBR", principals=["user:x@acme.com"], content={"slides": [{"title": "T", "body": "b", "notes": "n"}]}))
+    assert deck["slides.deck"] == {"slide_count": 1, "titles": ["T"], "has_speaker_notes": True}
+    assert deck["drive.sharing"]["visibility"] == "restricted"
+    doc = workspace_aspects(RawDocument("o", "drive", "doc", "Proc", content={"sections": [{"heading": "Alçadas", "text": "a b c"}]}))
+    assert doc["docs.outline"]["word_count"] == 3
+    for aspects in (sheet, deck, doc):
+        for slug, data in aspects.items():
+            REGISTRY[slug].validate(data)
+    assert "Colunas:" in REGISTRY["sheets.schema"].to_text(sheet["sheets.schema"], "Tabela")
+    assert REGISTRY["sheets.data"].to_text(sheet["sheets.data"], "Tabela") is None  # pesado, não embeda
+
+
+def test_every_aspect_belongs_to_a_connector():
+    assert {t.connector for t in REGISTRY.values()} == {"drive", "sheets", "slides", "docs", "directory", "kc"}
+    with pytest.raises(Exception):
+        REGISTRY["kc.classification"].validate({"method": "chute", "confidence": 1})
+
+
+def test_freshness_marks_stale():
+    from datetime import datetime, timedelta, timezone
+
+    old = freshness(datetime.now(timezone.utc) - timedelta(days=200), 90)["kc.freshness"]
+    assert old["stale"] and old["age_days"] >= 199
+    assert not freshness(None, 90)["kc.freshness"]["stale"]
+
+
+def test_compile_filters_is_whitelisted_and_parametrized():
+    sql, params = compile_filters([AspectFilter("directory.ownership", "team_slug", "eq", "pricing"), AspectFilter("sheets.schema")])
+    assert sql.count("EXISTS") == 2 and "pricing" not in sql and params["fv0"] == "pricing"
+    with pytest.raises(FilterError):
+        compile_filters([AspectFilter("drive.file", "owner_email; DROP TABLE x", "eq", "a")])
+    with pytest.raises(FilterError):
+        compile_filters([AspectFilter("nao.existe")])
 
 
 def test_extract_links_build_lineage():
@@ -107,11 +149,6 @@ def test_tsquery_is_safe():
     assert tsquery_for("margem'; DROP TABLE x; --") == "drop:* | margem:* | table:*"
 
 
-def test_slack_blocks_and_command_parsing():
-    a = AgentAnswer("q", [{"slug": "pricing", "name": "Pricing"}], "resposta", [Citation(1, 1, "Tabela", "https://x", "s")])
-    blocks = answer_blocks(a)
-    assert "`pricing`" in blocks[0]["elements"][0]["text"] and "<https://x|Tabela>" in blocks[-1]["elements"][0]["text"]
+def test_slack_review_blocks():
     rb = review_blocks({"asset_id": 7, "title": "Notas", "uri": "u", "candidates": [{"slug": "logistica", "name": "Logística"}]})
     assert '"asset_id": 7' in rb[1]["elements"][0]["value"]
-    assert parse_command("dominio:pricing qual a margem?") == ("pricing", "qual a margem?")
-    assert parse_command("qual a margem?") == (None, "qual a margem?")

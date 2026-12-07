@@ -18,7 +18,7 @@ provider "google" {
 }
 
 locals {
-  services = [
+  gcp_apis = [
     "run.googleapis.com",
     "sqladmin.googleapis.com",
     "pubsub.googleapis.com",
@@ -48,7 +48,7 @@ locals {
 }
 
 resource "google_project_service" "apis" {
-  for_each           = toset(local.services)
+  for_each           = toset(local.gcp_apis)
   service            = each.value
   disable_on_destroy = false
 }

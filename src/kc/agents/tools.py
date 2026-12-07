@@ -55,6 +55,72 @@ def tsquery_for(q: str) -> str:
     return " | ".join(f"{t}:*" for t in toks)
 
 
+@dataclass
+class AspectFilter:
+    """Filtro sobre um aspect: aspect existe e (opcionalmente) data[field] <op> value."""
+
+    aspect: str
+    field: str | None = None
+    op: str = "exists"  # exists | eq | ne | in | contains | gte | lte
+    value: Any = None
+
+
+FILTER_OPS = {"exists", "eq", "ne", "in", "contains", "gte", "lte"}
+
+
+class FilterError(ValueError):
+    pass
+
+
+def compile_filters(filters: list[AspectFilter]) -> tuple[str, dict]:
+    """Gera SQL seguro: slug/campo validados contra o registro de aspects; valores sempre como bind."""
+    from kc.aspects import REGISTRY
+
+    clauses, params = [], {}
+    for i, f in enumerate(filters):
+        t = REGISTRY.get(f.aspect)
+        if t is None:
+            raise FilterError(f"aspect desconhecido: {f.aspect}")
+        if f.op not in FILTER_OPS:
+            raise FilterError(f"operador inválido: {f.op}")
+        params[f"fa{i}"] = f.aspect
+        cond = ""
+        if f.op != "exists":
+            if f.field not in t.fields:
+                raise FilterError(f"campo '{f.field}' não existe em {f.aspect}; campos: {sorted(t.fields)}")
+            params[f"ff{i}"] = f.field
+            params[f"fv{i}"] = f.value
+            if f.op == "eq":
+                cond = f"AND x.data->>:ff{i} = CAST(:fv{i} AS text)"
+                params[f"fv{i}"] = _as_text(f.value)
+            elif f.op == "ne":
+                cond = f"AND x.data->>:ff{i} IS DISTINCT FROM CAST(:fv{i} AS text)"
+                params[f"fv{i}"] = _as_text(f.value)
+            elif f.op == "in":
+                if not isinstance(f.value, list):
+                    raise FilterError("'in' exige lista")
+                cond = f"AND x.data->>:ff{i} = ANY(CAST(:fv{i} AS text[]))"
+                params[f"fv{i}"] = [_as_text(v) for v in f.value]
+            elif f.op == "contains":  # elemento de array (ex.: drive.sharing.principals)
+                cond = f"AND jsonb_exists(x.data->:ff{i}, CAST(:fv{i} AS text))"
+            elif f.op in ("gte", "lte"):
+                cmp = ">=" if f.op == "gte" else "<="
+                if isinstance(f.value, (int, float)) and not isinstance(f.value, bool):
+                    cond = f"AND (x.data->>:ff{i})::numeric {cmp} CAST(:fv{i} AS numeric)"
+                else:  # datas ISO-8601 comparam como texto
+                    cond = f"AND x.data->>:ff{i} {cmp} CAST(:fv{i} AS text)"
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM asset_aspects x WHERE x.asset_id = a.id AND x.aspect_type = :fa{i} {cond})"
+        )
+    return (" AND " + " AND ".join(clauses)) if clauses else "", params
+
+
+def _as_text(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
 def search(
     session: Session,
     query: str,
@@ -62,13 +128,19 @@ def search(
     domain_ids: list[int] | None = None,
     k: int = 8,
     query_vec: list[float] | None = None,
+    kinds: list[str] | None = None,
+    filters: list[AspectFilter] | None = None,
 ) -> list[Hit]:
-    """Vetorial (pgvector) + lexical (tsvector) fundidos por Reciprocal Rank Fusion."""
+    """Vetorial (pgvector) + lexical (tsvector) fundidos por Reciprocal Rank Fusion.
+
+    Busca sobre chunks de conteúdo E de aspects; ACL, domínio, tipo e filtros de aspect são aplicados antes do ranking.
+    """
     v = query_vec or get_embeddings().embed([query])[0]
     tq = tsquery_for(query)
+    filter_sql, filter_params = compile_filters(filters or [])
     rows = session.execute(
         text(
-            """
+            f"""
             WITH allowed AS (
               SELECT DISTINCT asset_id FROM asset_acl WHERE principal = ANY(:p)
             ),
@@ -80,15 +152,17 @@ def search(
               WHERE a.status <> 'deleted'
                 AND c.asset_id IN (SELECT asset_id FROM allowed)
                 AND (CAST(:d AS int[]) IS NULL OR a.domain_id = ANY(CAST(:d AS int[])))
+                AND (CAST(:kinds AS text[]) IS NULL OR a.kind = ANY(CAST(:kinds AS text[])))
+                {filter_sql}
             ),
             vec AS (
               SELECT id, 1 - (embedding <=> CAST(:v AS vector)) AS sim,
                      row_number() OVER (ORDER BY embedding <=> CAST(:v AS vector)) AS r
-              FROM base ORDER BY embedding <=> CAST(:v AS vector) LIMIT 40
+              FROM base ORDER BY embedding <=> CAST(:v AS vector) LIMIT 60
             ),
             kw AS (
               SELECT id, row_number() OVER (ORDER BY ts_rank_cd(tsv, to_tsquery('simple', :tq)) DESC) AS r
-              FROM base WHERE :tq <> '' AND tsv @@ to_tsquery('simple', :tq) LIMIT 40
+              FROM base WHERE :tq <> '' AND tsv @@ to_tsquery('simple', :tq) LIMIT 60
             ),
             fused AS (
               SELECT id, sum(score) AS score FROM (
@@ -102,7 +176,7 @@ def search(
             ORDER BY f.score DESC LIMIT :k
             """
         ),
-        {"p": principals, "d": domain_ids, "v": vec_literal(v), "tq": tq, "k": k},
+        {"p": principals, "d": domain_ids, "kinds": kinds, "v": vec_literal(v), "tq": tq, "k": k, **filter_params},
     ).all()
     return [
         Hit(r.id, r.asset_id, r.title, r.uri, r.kind, r.domain_id, r.text, r.meta or {}, float(r.score), float(r.vec_sim))
@@ -143,9 +217,9 @@ class TabularResult:
     extras: dict = field(default_factory=dict)
 
 
-def sheet_query(structured: dict | None, question: str) -> TabularResult | None:
-    """Responde agregações simples (média/soma/máx/mín/contagem) com filtros por igualdade."""
-    if not structured:
+def sheet_query(sheets_data: dict | None, question: str) -> TabularResult | None:
+    """Sobre o aspect `sheets.data`: responde agregações simples (média/soma/máx/mín/contagem) com filtros por igualdade."""
+    if not sheets_data:
         return None
     qn = normalize(question)
     op = _detect_op(qn)
@@ -154,7 +228,7 @@ def sheet_query(structured: dict | None, question: str) -> TabularResult | None:
     qstems = {stem(t) for t in tokens(question)}
     best: TabularResult | None = None
     best_score = -1
-    for sh in structured.get("sheets", []):
+    for sh in sheets_data.get("sheets", []):
         cols, rows = sh["columns"], sh["rows"]
         numeric, categorical = [], []
         for i, c in enumerate(cols):

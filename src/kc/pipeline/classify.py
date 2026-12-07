@@ -115,9 +115,12 @@ def refresh_domain_centroid(session: Session, domain_id: int) -> None:
             """
             UPDATE domains d SET centroid = sub.c
             FROM (
-              SELECT avg(c.embedding) AS c FROM chunks c JOIN assets a ON a.id = c.asset_id
+              SELECT avg(c.embedding) AS c FROM chunks c
+              JOIN assets a ON a.id = c.asset_id
+              JOIN asset_aspects x ON x.asset_id = a.id AND x.aspect_type = 'kc.classification'
               WHERE a.domain_id = :d AND a.status = 'active'
-                AND a.classification_method = ANY(:m)
+                AND c.meta->>'part' = 'content'
+                AND x.data->>'method' = ANY(:m)
             ) sub
             WHERE d.id = :d AND sub.c IS NOT NULL
             """

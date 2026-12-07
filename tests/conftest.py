@@ -42,9 +42,13 @@ def catalog(tmp_path_factory):
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "alembic"))
     command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0001_init")
+    _check_data_migration(cfg, url)  # 0001 (colunas) -> 0002 (aspects) com dados reais
 
+    from kc.pipeline.aspect_store import ensure_aspect_types
     from kc.pipeline.index import handle_event
+
+    ensure_aspect_types.cache_clear()
 
     conn = connectors.get_connector()
     handle_event({"kind": "directory.sync"}, uuid.uuid4().hex)
@@ -52,3 +56,32 @@ def catalog(tmp_path_factory):
         handle_event({"kind": "file.changed", "external_id": fid}, uuid.uuid4().hex)
     handle_event({"kind": "catalog.reconcile"}, uuid.uuid4().hex)
     return {"fixtures": fx}
+
+
+def _check_data_migration(cfg, url: str) -> None:
+    from alembic import command
+    from sqlalchemy import create_engine, text
+
+    eng = create_engine(url)
+    with eng.begin() as c:
+        aid = c.execute(
+            text(
+                """INSERT INTO assets (source, external_id, kind, title, uri, owner_email, classification_method,
+                   classification_confidence, structured, summary, parents, drive_id, metadata, source_modified_at)
+                   VALUES ('legacy', 'old-1', 'sheet', 'Antiga', 'u', 'x@acme.com', 'semantic', 0.7,
+                   '{"sheets": [{"name": "A", "columns": ["c"], "rows": [[1]]}]}', 'resumo', '{p1}', 'sd', '{"candidates": []}',
+                   '2026-01-01T00:00:00Z') RETURNING id"""
+            )
+        ).scalar()
+        c.execute(text("INSERT INTO lineage_edges (src_asset_id, dst_external_id) VALUES (:a, 'ref-1')"), {"a": aid})
+    command.upgrade(cfg, "head")
+    with eng.begin() as c:
+        got = dict(c.execute(text("SELECT aspect_type, data FROM asset_aspects WHERE asset_id = :a"), {"a": aid}).all())
+        desc = c.execute(text("SELECT description FROM assets WHERE id = :a"), {"a": aid}).scalar()
+        c.execute(text("DELETE FROM assets WHERE id = :a"), {"a": aid})
+    assert got["drive.file"]["owner_email"] == "x@acme.com" and got["drive.file"]["parents"] == ["p1"]
+    assert got["kc.classification"] == {"method": "semantic", "confidence": 0.7, "candidates": []}
+    assert got["kc.lineage"] == {"references": ["ref-1"]}
+    assert got["sheets.data"]["sheets"][0]["rows"] == [[1]]
+    assert got["drive.file"]["modified_at"].startswith("2026-01-01T00:00:00")
+    assert desc == "resumo"

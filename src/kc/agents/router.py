@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from kc.agents.tools import Hit, search
+from kc.agents.tools import AspectFilter, Hit, search
 from kc.ai.providers import get_embeddings, get_llm
 from kc.ai.text import normalize
 from kc.config import get_settings
@@ -44,7 +44,13 @@ def _mentions(qn: str, term: str) -> bool:
     return bool(t) and re.search(rf"\b{re.escape(t)}\b", qn) is not None
 
 
-def route(session: Session, question: str, principals: list[str]) -> Route:
+def route(
+    session: Session,
+    question: str,
+    principals: list[str],
+    kinds: list[str] | None = None,
+    filters: list[AspectFilter] | None = None,
+) -> Route:
     settings = get_settings()
     qv = get_embeddings().embed([question])[0]
     qn = normalize(question)
@@ -67,7 +73,7 @@ def route(session: Session, question: str, principals: list[str]) -> Route:
         if t.domain_id:
             team_names.setdefault(t.domain_id, []).extend([t.name, t.slug])
 
-    hits = search(session, question, principals, k=24, query_vec=qv)
+    hits = search(session, question, principals, k=40, query_vec=qv, kinds=kinds, filters=filters)
     evidence: dict[int, float] = {}
     for h in hits:
         if h.domain_id is not None:

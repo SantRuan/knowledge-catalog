@@ -1,78 +1,92 @@
-"""API HTTP (Cloud Run). Também recebe webhooks do Drive, push do Pub/Sub e eventos do Slack."""
+"""API HTTP (Cloud Run) consumida por LLMs.
+
+Consulta:  POST /search  — busca semântica (rota principal dos agentes)
+Apoio:     GET /aspect-types, GET /domains, GET /assets/{id}, GET /teams/{slug}/tree
+Ingestão:  POST /webhooks/drive, POST /pubsub/push, POST /pubsub/notify, POST /slack/events
+"""
 
 from __future__ import annotations
 
 import base64
 import json
 import logging
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Header, HTTPException, Request, Response
-from pydantic import BaseModel
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
 
-from kc.agents.domain_agent import ask
-from kc.agents.tools import can_read, search, team_tree, user_principals
+from kc.agents.search_service import _aspect_selection, semantic_search
+from kc.agents.tools import FilterError, can_read, team_tree, user_principals
+from kc.api.schemas import AspectTypeOut, SearchRequest, SearchResponse
+from kc.aspects import REGISTRY
 from kc.bus import get_bus
 from kc.config import get_settings
 from kc.db import session_scope
-from kc.models import Asset, Domain, LineageEdge, Team
+from kc.models import Asset, Domain, Team
+from kc.pipeline import aspect_store
 from kc.pipeline.index import handle_event
 from kc.slack.bot import build_app, handle_update, slack_enabled
 
 logging.basicConfig(level=logging.INFO)
-app = FastAPI(title="Knowledge Catalog", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        aspect_store.ensure_aspect_types()
+    except Exception:  # banco ainda sem migrations: o worker/handler tenta de novo
+        logging.getLogger(__name__).warning("aspect_types não sincronizados no startup")
+    yield
+
+
+app = FastAPI(
+    title="Knowledge Catalog",
+    version="0.2.0",
+    description="Catálogo de conhecimento por time/domínio (Assets + Aspects) para consumo por LLMs. "
+    "Use POST /search para recuperar evidências com citações, respeitando as permissões do usuário final.",
+    lifespan=lifespan,
+)
 
 
 def _caller(user_email: str | None, iap_email: str | None) -> str | None:
-    """Em produção a identidade vem do IAP (header assinado); o parâmetro é só para a POC."""
+    """Em produção a identidade vem do IAP (header assinado); o parâmetro serve à POC e a agentes confiáveis."""
     if iap_email:
         return iap_email.split(":", 1)[-1]
     return user_email
 
 
-class AskBody(BaseModel):
-    question: str
-    user_email: str | None = None
-    domain: str | None = None
-
-
-@app.get("/health")
+@app.get("/health", include_in_schema=False)
 def health() -> dict:
     with session_scope() as s:
         n = s.scalar(select(func.count()).select_from(Asset))
     return {"ok": True, "assets": n}
 
 
-@app.post("/ask")
-def ask_endpoint(body: AskBody, x_goog_authenticated_user_email: str | None = Header(default=None)) -> dict:
-    return ask(body.question, _caller(body.user_email, x_goog_authenticated_user_email), body.domain).to_dict()
+@app.post("/search", response_model=SearchResponse, operation_id="search_catalog", tags=["llm"])
+def search_endpoint(body: SearchRequest, x_goog_authenticated_user_email: str | None = Header(default=None)) -> SearchResponse:
+    """Busca semântica híbrida (vetorial + lexical) sobre conteúdo e aspects dos assets.
+
+    O roteador escolhe o(s) domínio(s) do prompt; resultados vêm agrupados por asset, com trechos,
+    aspects, cálculos sobre planilhas e o time responsável. Só retorna o que o usuário pode ler.
+    """
+    try:
+        return semantic_search(body, _caller(body.user_email, x_goog_authenticated_user_email))
+    except FilterError as e:
+        raise HTTPException(422, str(e)) from e
 
 
-@app.get("/search")
-def search_endpoint(
-    q: str,
-    user_email: str | None = None,
-    domain: str | None = None,
-    k: int = 10,
-    x_goog_authenticated_user_email: str | None = Header(default=None),
-) -> list[dict]:
-    with session_scope() as s:
-        principals = user_principals(s, _caller(user_email, x_goog_authenticated_user_email))
-        ids = None
-        if domain:
-            d = s.scalar(select(Domain.id).where(Domain.slug == domain))
-            if d is None:
-                raise HTTPException(404, "domínio inexistente")
-            ids = [d]
-        hits = search(s, q, principals, domain_ids=ids, k=k)
+@app.get("/aspect-types", response_model=list[AspectTypeOut], operation_id="list_aspect_types", tags=["llm"])
+def aspect_types() -> list[AspectTypeOut]:
+    """Aspect types disponíveis (por conector) com JSON Schema: use para montar `aspect_filters`."""
     return [
-        {"asset_id": h.asset_id, "title": h.title, "uri": h.uri, "kind": h.kind, "score": round(h.score, 5), "text": h.text[:400]}
-        for h in hits
+        AspectTypeOut(slug=t.slug, connector=t.connector, description=t.description, embed=t.embed, heavy=t.heavy, json_schema=t.schema)
+        for t in sorted(REGISTRY.values(), key=lambda t: t.slug)
     ]
 
 
-@app.get("/domains")
+@app.get("/domains", operation_id="list_domains", tags=["llm"])
 def domains() -> list[dict]:
+    """Domínios (um por time, derivados das OUs do Workspace) com contagem de assets."""
     with session_scope() as s:
         rows = s.execute(
             select(Domain.slug, Domain.name, Domain.description, func.count(Asset.id))
@@ -83,8 +97,9 @@ def domains() -> list[dict]:
     return [{"slug": r[0], "name": r[1], "description": r[2], "assets": r[3]} for r in rows]
 
 
-@app.get("/teams/{slug}/tree")
+@app.get("/teams/{slug}/tree", operation_id="team_tree", tags=["llm"])
 def tree(slug: str) -> dict:
+    """Hierarquia do time: ancestrais, subtimes, pessoas e domínio."""
     with session_scope() as s:
         t = team_tree(s, slug)
     if t is None:
@@ -92,30 +107,37 @@ def tree(slug: str) -> dict:
     return t
 
 
-@app.get("/assets/{asset_id}")
-def asset(asset_id: int, user_email: str | None = None, x_goog_authenticated_user_email: str | None = Header(default=None)) -> dict:
+@app.get("/assets/{asset_id}", operation_id="get_asset", tags=["llm"])
+def asset(
+    asset_id: int,
+    user_email: str | None = None,
+    aspects: str = Query("all", description="'all', 'default', 'none' ou lista separada por vírgula (ex.: sheets.data)"),
+    x_goog_authenticated_user_email: str | None = Header(default=None),
+) -> dict:
+    """Asset completo com seus aspects (inclui os pesados, como sheets.data, quando pedidos)."""
+    include = aspects if aspects in ("all", "default", "none") else [a.strip() for a in aspects.split(",") if a.strip()]
+    try:
+        selection = _aspect_selection(include)
+    except FilterError as e:
+        raise HTTPException(422, str(e)) from e
     with session_scope() as s:
         a = s.get(Asset, asset_id)
-        if a is None or a.status == "deleted" or not can_read(s, asset_id, user_principals(s, _caller(user_email, x_goog_authenticated_user_email))):
-            raise HTTPException(404, "não encontrado")  # 404 também p/ sem permissão: não vaza existência
+        principals = user_principals(s, _caller(user_email, x_goog_authenticated_user_email))
+        if a is None or a.status == "deleted" or not can_read(s, asset_id, principals):
+            raise HTTPException(404, "não encontrado")  # 404 também sem permissão: não vaza existência
         team = s.get(Team, a.team_id) if a.team_id else None
         dom = s.get(Domain, a.domain_id) if a.domain_id else None
-        refs = s.scalars(select(LineageEdge.dst_external_id).where(LineageEdge.src_asset_id == a.id)).all()
         return {
-            "id": a.id, "title": a.title, "kind": a.kind, "uri": a.uri, "owner": a.owner_email,
+            "id": a.id, "source": a.source, "external_id": a.external_id, "title": a.title, "kind": a.kind,
+            "uri": a.uri, "description": a.description, "status": a.status,
             "team": team.slug if team else None, "domain": dom.slug if dom else None,
-            "classification": {"method": a.classification_method, "confidence": a.classification_confidence},
-            "status": a.status, "summary": a.summary, "references": refs,
-            "modified_at": a.source_modified_at, "indexed_at": a.indexed_at,
+            "indexed_at": a.indexed_at, "aspects": aspect_store.load(s, a.id, selection),
         }
 
 
-# ----------------------------------------------------------------------- integrações
-@app.post("/webhooks/drive")
-def drive_webhook(
-    x_goog_resource_state: str = Header(default=""),
-    x_goog_channel_token: str = Header(default=""),
-) -> Response:
+# ----------------------------------------------------------------------- ingestão
+@app.post("/webhooks/drive", include_in_schema=False)
+def drive_webhook(x_goog_resource_state: str = Header(default=""), x_goog_channel_token: str = Header(default="")) -> Response:
     """Notificação push do Drive: responde rápido e enfileira a leitura do delta."""
     secret, _, drive_id = x_goog_channel_token.partition("|")
     if not drive_id or secret != get_settings().drive_webhook_token:
@@ -146,7 +168,7 @@ def _decode_push(envelope: dict) -> tuple[dict, str]:
     return data, msg.get("messageId") or msg.get("message_id", "")
 
 
-@app.post("/pubsub/push")
+@app.post("/pubsub/push", include_in_schema=False)
 async def pubsub_push(request: Request, authorization: str | None = Header(default=None)) -> Response:
     """Assinatura push do tópico kc-change-events (Cloud Run 'indexer')."""
     _verify_pubsub(authorization)
@@ -155,9 +177,9 @@ async def pubsub_push(request: Request, authorization: str | None = Header(defau
     return Response(status_code=204)
 
 
-@app.post("/pubsub/notify")
+@app.post("/pubsub/notify", include_in_schema=False)
 async def pubsub_notify(request: Request, authorization: str | None = Header(default=None)) -> Response:
-    """Assinatura push do tópico kc-catalog-updates (notificações no Slack)."""
+    """Assinatura push do tópico kc-catalog-updates (revisão e alertas no Slack)."""
     _verify_pubsub(authorization)
     event, mid = _decode_push(await request.json())
     handle_update(event, mid)
@@ -169,6 +191,6 @@ if slack_enabled():
 
     _slack_handler = SlackRequestHandler(build_app())
 
-    @app.post("/slack/events")
+    @app.post("/slack/events", include_in_schema=False)
     async def slack_events(request: Request):
         return await _slack_handler.handle(request)

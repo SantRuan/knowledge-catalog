@@ -32,12 +32,14 @@ from kc.models import (
     Domain,
     EventLog,
     GlossaryTerm,
-    LineageEdge,
     Person,
     SyncState,
     Team,
     TeamSource,
 )
+from kc.aspects import catalog as kc_aspects
+from kc.aspects import directory as dir_aspects
+from kc.pipeline import aspect_store
 from kc.pipeline.chunk import chunk_blocks
 from kc.pipeline.classify import TRUSTED_METHODS, classify, refresh_domain_centroid
 from kc.pipeline.extract import content_hash, extract
@@ -48,6 +50,7 @@ log = logging.getLogger(__name__)
 # --------------------------------------------------------------------------- entrada
 def handle_event(event: dict[str, Any], event_id: str) -> str:
     kind = event.get("kind", "")
+    aspect_store.ensure_aspect_types()
     with session_scope() as s:
         row = s.execute(
             pg_insert(EventLog)
@@ -205,7 +208,9 @@ def delete_file(source: str, external_id: str) -> str:
 
 
 def _doc_vec_from_db(s: Session, asset_id: int) -> list[float] | None:
-    v = s.execute(text("SELECT avg(embedding)::text FROM chunks WHERE asset_id = :a"), {"a": asset_id}).scalar()
+    v = s.execute(
+        text("SELECT avg(embedding)::text FROM chunks WHERE asset_id = :a AND meta->>'part' = 'content'"), {"a": asset_id}
+    ).scalar()
     return parse_vec(v)
 
 
@@ -223,62 +228,65 @@ def index_file(external_id: str) -> str:
 
 
 def index_document(doc: RawDocument) -> str:
+    """Asset (identidade) + aspects (conector, diretório, catálogo) + chunks (conteúdo e aspects)."""
     settings = get_settings()
+    conn = get_connector()
     sha = content_hash(doc)
     with session_scope() as s:
         asset = s.scalar(select(Asset).where(Asset.source == doc.source, Asset.external_id == doc.external_id))
-        is_new = asset is None
-        if is_new:
+        if asset is None:
             asset = Asset(source=doc.source, external_id=doc.external_id, kind=doc.kind, title=doc.title)
             s.add(asset)
             s.flush()
-        changed = is_new or asset.content_sha256 != sha or asset.status == "deleted"
+        changed = asset.content_sha256 != sha or asset.status == "deleted"
+        previous = aspect_store.load(s, asset.id, ["kc.classification", "kc.lineage"])
 
-        extracted = extract(doc) if changed else None
+        # 1) conteúdo: só re-embeda quando o hash muda
         if changed:
+            extracted = extract(doc)
             pieces = chunk_blocks(extracted.blocks)
             vecs = get_embeddings().embed([p.text for p in pieces])
             doc_vec = _mean(vecs)
         else:
             doc_vec = _doc_vec_from_db(s, asset.id)
 
+        # 2) classificação (decisão humana prevalece)
+        prev_cls = previous.get("kc.classification", {})
         prev_domain = asset.domain_id
-        if asset.classification_method == "manual":  # decisão humana prevalece
-            cls_method, conf = "manual", 1.0
-            team_id, domain_id, candidates = asset.team_id, asset.domain_id, None
+        if prev_cls.get("method") == "manual":
+            cls_aspect = {"kc.classification": prev_cls}
+            team_id, domain_id, conf, method, candidates = asset.team_id, asset.domain_id, 1.0, "manual", None
         else:
             c = classify(s, doc, doc_vec)
-            cls_method, conf, team_id, domain_id, candidates = c.method, c.confidence, c.team_id, c.domain_id, c.candidates
+            team_id, domain_id, conf, method, candidates = c.team_id, c.domain_id, c.confidence, c.method, c.candidates
+            cls_aspect = kc_aspects.classification(method, conf, candidates)
 
         asset.kind, asset.title, asset.uri = doc.kind, doc.title, doc.uri
-        asset.owner_email = doc.owner_email
-        asset.parents, asset.drive_id = doc.parents, doc.drive_id
-        asset.source_modified_at = doc.modified_at
         asset.team_id, asset.domain_id = team_id, domain_id
-        asset.classification_method, asset.classification_confidence = cls_method, conf
         asset.status = "active" if conf >= settings.classify_min_confidence else "pending_review"
-        asset.metadata_ = {**(asset.metadata_ or {}), "candidates": candidates} if candidates else (asset.metadata_ or {})
-
         if changed:
             asset.content_sha256 = sha
-            asset.structured = extracted.structured
-            asset.summary = extracted.summary
+            asset.description = extracted.description
             asset.indexed_at = datetime.now(timezone.utc)
-            s.execute(delete(Chunk).where(Chunk.asset_id == asset.id))
-            s.add_all(
-                Chunk(asset_id=asset.id, ord=i, text=p.text, embedding=v, meta=p.meta)
-                for i, (p, v) in enumerate(zip(pieces, vecs))
-            )
+            s.execute(delete(Chunk).where(Chunk.asset_id == asset.id, Chunk.meta["part"].astext == "content"))
+            s.add_all(Chunk(asset_id=asset.id, ord=i, text=p.text, embedding=v, meta=p.meta) for i, (p, v) in enumerate(zip(pieces, vecs)))
             s.add(AssetVersion(asset_id=asset.id, content_sha256=sha, source_modified_at=doc.modified_at))
-            s.execute(delete(LineageEdge).where(LineageEdge.src_asset_id == asset.id))
-            s.add_all(LineageEdge(src_asset_id=asset.id, dst_external_id=l, relation="references") for l in extracted.links)
+        s.flush()
 
-        # ACL é sempre sincronizada (barato) — mudanças de compartilhamento refletem na hora
+        # 3) aspects: conector (drive/sheets/slides/docs) + directory + catálogo
+        aspects = conn.aspects(doc)
+        aspects |= dir_aspects.build(s, doc.owner_email)
+        aspects |= cls_aspect
+        aspects |= kc_aspects.lineage(extracted.links) if changed else {"kc.lineage": previous.get("kc.lineage", {"references": []})}
+        aspects |= kc_aspects.freshness(doc.modified_at, settings.stale_after_days, asset.indexed_at)
+        reembedded = aspect_store.save(s, asset.id, asset.title, aspects, replace=True)
+
+        # 4) ACL é sempre sincronizada (barato): mudanças de compartilhamento refletem na hora
         s.execute(delete(AssetAcl).where(AssetAcl.asset_id == asset.id))
         s.add_all(AssetAcl(asset_id=asset.id, principal=p) for p in sorted(set(doc.principals)))
         s.flush()
 
-        if (changed or prev_domain != domain_id) and cls_method in TRUSTED_METHODS and asset.status == "active":
+        if (changed or prev_domain != domain_id) and method in TRUSTED_METHODS and asset.status == "active":
             for d in {domain_id, prev_domain} - {None}:
                 refresh_domain_centroid(s, d)
         asset_id, status = asset.id, asset.status
@@ -287,44 +295,54 @@ def index_document(doc: RawDocument) -> str:
         _notify({"kind": "asset.needs_review", "asset_id": asset_id, "title": doc.title, "owner_email": doc.owner_email, "uri": doc.uri, "candidates": candidates})
     elif changed:
         _notify({"kind": "asset.indexed", "asset_id": asset_id, "title": doc.title, "domain_id": domain_id})
-    return ("indexed" if changed else "unchanged") + f":{cls_method}:{conf}"
+    return ("indexed" if changed else "unchanged") + f":{method}:{conf}:aspect_chunks={reembedded}"
 
 
 # --------------------------------------------------------------------------- reconciliação
-def reconcile() -> str:
-    """Reclassifica ativos semânticos/pendentes (centroides evoluem) e emite alertas de higiene."""
-    s_ = get_settings()
-    conn = get_connector()
+def _assets_by_aspect(where_sql: str, params: dict | None = None) -> list:
     with session_scope() as s:
-        ids = s.scalars(
-            select(Asset.external_id).where(
-                Asset.status != "deleted",
-                Asset.classification_method.not_in(TRUSTED_METHODS),
-            )
+        return s.execute(
+            text(
+                f"""
+                SELECT a.id, a.external_id, a.title, a.uri, x.data
+                FROM assets a JOIN asset_aspects x ON x.asset_id = a.id
+                WHERE a.status <> 'deleted' AND {where_sql}
+                """
+            ),
+            params or {},
         ).all()
-    for ext in ids:
-        doc = conn.fetch(ext)
+
+
+def reconcile() -> str:
+    """Reclassifica ativos não confiáveis, recalcula frescor/dono e emite alertas de higiene."""
+    settings = get_settings()
+    conn = get_connector()
+    weak = _assets_by_aspect("x.aspect_type = 'kc.classification' AND NOT (x.data->>'method' = ANY(:m))", {"m": list(TRUSTED_METHODS)})
+    for r in weak:
+        doc = conn.fetch(r.external_id)
         if doc is not None:
             index_document(doc)
 
-    stale_before = datetime.now(timezone.utc) - timedelta(days=s_.stale_after_days)
-    with session_scope() as s:
-        stale = s.execute(
-            select(Asset.id, Asset.title, Asset.owner_email, Asset.uri).where(
-                Asset.status == "active", Asset.source_modified_at < stale_before
+    # aspects derivados de outras fontes mudam sem o arquivo mudar: diretório e idade
+    refreshed = 0
+    for r in _assets_by_aspect("x.aspect_type = 'drive.file'"):
+        with session_scope() as s:
+            fresh = kc_aspects.freshness(
+                datetime.fromisoformat(r.data["modified_at"]) if r.data.get("modified_at") else None,
+                settings.stale_after_days,
+                s.scalar(select(Asset.indexed_at).where(Asset.id == r.id)),
             )
-        ).all()
-        orphans = s.execute(
-            select(Asset.id, Asset.title, Asset.owner_email, Asset.uri)
-            .outerjoin(Person, (Person.email == Asset.owner_email) & Person.active.is_(True))
-            .where(Asset.status != "deleted", Person.id.is_(None))
-        ).all()
+            refreshed += aspect_store.save(s, r.id, r.title, dir_aspects.build(s, r.data.get("owner_email")) | fresh)
+
+    stale = _assets_by_aspect("x.aspect_type = 'kc.freshness' AND (x.data->>'stale')::boolean")
+    orphans = _assets_by_aspect("x.aspect_type = 'directory.ownership' AND NOT (x.data->>'owner_active')::boolean")
+    owners = {r.id: r.data.get("owner_email") for r in _assets_by_aspect("x.aspect_type = 'drive.file'")}
+    with session_scope() as s:
         pending = s.scalar(select(func.count()).select_from(Asset).where(Asset.status == "pending_review"))
-    for r in stale:
-        _notify({"kind": "asset.stale", "asset_id": r.id, "title": r.title, "owner_email": r.owner_email, "uri": r.uri})
-    for r in orphans:
-        _notify({"kind": "asset.orphan_owner", "asset_id": r.id, "title": r.title, "owner_email": r.owner_email, "uri": r.uri})
-    return f"reclassified={len(ids)} stale={len(stale)} orphans={len(orphans)} pending={pending}"
+    for kind, rows in (("asset.stale", stale), ("asset.orphan_owner", orphans)):
+        for r in rows:
+            _notify({"kind": kind, "asset_id": r.id, "title": r.title, "owner_email": owners.get(r.id), "uri": r.uri})
+    return f"reclassified={len(weak)} aspect_chunks={refreshed} stale={len(stale)} orphans={len(orphans)} pending={pending}"
 
 
 def confirm_domain(asset_id: int, domain_slug: str, by_email: str) -> bool:
@@ -335,10 +353,8 @@ def confirm_domain(asset_id: int, domain_slug: str, by_email: str) -> bool:
         if asset is None or dom is None:
             return False
         team_id = s.scalar(select(Team.id).where(Team.domain_id == dom.id).order_by(Team.id).limit(1))
-        asset.domain_id, asset.team_id = dom.id, team_id
-        asset.classification_method, asset.classification_confidence = "manual", 1.0
-        asset.status = "active"
-        asset.metadata_ = {**(asset.metadata_ or {}), "confirmed_by": by_email}
+        asset.domain_id, asset.team_id, asset.status = dom.id, team_id, "active"
+        aspect_store.save(s, asset.id, asset.title, kc_aspects.classification("manual", 1.0, confirmed_by=by_email))
         s.flush()
         refresh_domain_centroid(s, dom.id)
     return True

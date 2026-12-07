@@ -8,7 +8,6 @@ from sqlalchemy import (
     BigInteger,
     Computed,
     DateTime,
-    Float,
     ForeignKey,
     Index,
     Integer,
@@ -83,20 +82,35 @@ class Asset(Base):
     kind: Mapped[str] = mapped_column(String(30))  # sheet | slides | doc | other
     title: Mapped[str] = mapped_column(Text)
     uri: Mapped[str] = mapped_column(Text, default="")
-    owner_email: Mapped[str | None] = mapped_column(String(320))
+    description: Mapped[str] = mapped_column(Text, default="")
     team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id", ondelete="SET NULL"))
     domain_id: Mapped[int | None] = mapped_column(ForeignKey("domains.id", ondelete="SET NULL"))
-    classification_method: Mapped[str | None] = mapped_column(String(30))
-    classification_confidence: Mapped[float | None] = mapped_column(Float)
-    status: Mapped[str] = mapped_column(String(30), default="active")
+    status: Mapped[str] = mapped_column(String(30), default="active")  # active | pending_review | deleted
     content_sha256: Mapped[str | None] = mapped_column(String(64))
-    structured = mapped_column(JSONB, nullable=True)  # dados tabulares p/ sheet_query
-    summary: Mapped[str] = mapped_column(Text, default="")
-    parents: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
-    drive_id: Mapped[str | None] = mapped_column(String(200))
-    metadata_ = mapped_column("metadata", JSONB, default=dict)
-    source_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Todo o resto (dono, pastas, schema, classificação, linhagem, frescor...) vive em asset_aspects.
+
+
+class AspectTypeRow(Base):
+    """Catálogo dos aspect types (espelho do registro em código, com JSON Schema)."""
+
+    __tablename__ = "aspect_types"
+    slug: Mapped[str] = mapped_column(String(100), primary_key=True)
+    connector: Mapped[str] = mapped_column(String(50))
+    description: Mapped[str] = mapped_column(Text, default="")
+    json_schema = mapped_column("schema", JSONB, default=dict)
+    embed: Mapped[bool] = mapped_column(default=False)
+    heavy: Mapped[bool] = mapped_column(default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AssetAspect(Base):
+    __tablename__ = "asset_aspects"
+    __table_args__ = (Index("ix_asset_aspects_data", "data", postgresql_using="gin", postgresql_ops={"data": "jsonb_path_ops"}),)
+    asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True)
+    aspect_type: Mapped[str] = mapped_column(ForeignKey("aspect_types.slug"), primary_key=True, index=True)
+    data = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class AssetVersion(Base):
@@ -135,15 +149,6 @@ class AssetAcl(Base):
     asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True)
     principal: Mapped[str] = mapped_column(String(400), primary_key=True)
     role: Mapped[str] = mapped_column(String(30), default="reader")
-
-
-class LineageEdge(Base):
-    __tablename__ = "lineage_edges"
-    __table_args__ = (UniqueConstraint("src_asset_id", "dst_external_id", "relation"),)
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    src_asset_id: Mapped[int] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"))
-    dst_external_id: Mapped[str] = mapped_column(String(300))
-    relation: Mapped[str] = mapped_column(String(40), default="references")
 
 
 class GlossaryTerm(Base):

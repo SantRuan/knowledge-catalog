@@ -4,20 +4,6 @@ from __future__ import annotations
 
 import json
 
-from kc.agents.domain_agent import AgentAnswer
-
-
-def answer_blocks(a: AgentAnswer) -> list[dict]:
-    domains = ", ".join(f"`{d['slug']}`" for d in a.domains) or "_nenhum_"
-    blocks: list[dict] = [
-        {"type": "context", "elements": [{"type": "mrkdwn", "text": f":compass: Domínio(s): {domains}"}]},
-        {"type": "section", "text": {"type": "mrkdwn", "text": a.answer[:2900]}},
-    ]
-    if a.citations:
-        links = "\n".join(f"[{c.n}] <{c.uri}|{c.title}>" for c in a.citations)
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"Fontes:\n{links}"[:2900]}]})
-    return blocks
-
 
 def review_blocks(event: dict) -> list[dict]:
     """Pede ao dono que confirme o domínio de um ativo com baixa confiança (1 clique)."""

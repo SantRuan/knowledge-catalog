@@ -88,6 +88,12 @@ class GoogleWorkspaceConnector:
             doc.content = read_document(service("docs", "v1"), external_id)
         return doc
 
+    def aspects(self, doc: RawDocument) -> dict[str, dict]:
+        """drive.file + drive.sharing + aspects do tipo (sheets.*, slides.deck, docs.outline)."""
+        from kc.aspects import workspace_aspects
+
+        return workspace_aspects(doc)
+
     def list_files(self, drive_id: str) -> list[str]:
         ids, token = [], None
         while True:
